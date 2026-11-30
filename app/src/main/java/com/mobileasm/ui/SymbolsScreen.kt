@@ -16,12 +16,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +44,7 @@ private enum class SymbolFilter(val label: String) {
 fun SymbolsScreen(
     elf: ElfFile,
     onSymbol: (ElfSymbol) -> Unit,
+    onDecompile: (ElfSymbol) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (elf.symbols.isEmpty()) {
@@ -87,7 +90,7 @@ fun SymbolsScreen(
         )
         LazyColumn(contentPadding = PaddingValues(bottom = 8.dp)) {
             itemsIndexed(shown, key = { i, _ -> i }) { _, s ->
-                SymbolRow(elf, s, onClick = { onSymbol(s) })
+                SymbolRow(elf, s, onClick = { onSymbol(s) }, onDecompile = { onDecompile(s) })
                 HorizontalDivider()
             }
         }
@@ -95,29 +98,35 @@ fun SymbolsScreen(
 }
 
 @Composable
-private fun SymbolRow(elf: ElfFile, s: ElfSymbol, onClick: () -> Unit) {
+private fun SymbolRow(elf: ElfFile, s: ElfSymbol, onClick: () -> Unit, onDecompile: () -> Unit) {
     val display = remember(s.name) { Demangler.demangle(s.name) }
     val section = if (s.isDefined) elf.sections.getOrNull(s.sectionIndex)?.name.orEmpty() else "UND"
-    Column(
+    // Decompilation currently targets x86-64 only.
+    val canDecompile = s.isFunction && s.isDefined && elf.header.machine == com.mobileasm.elf.ElfConst.EM_X86_64
+    Row(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = if (canDecompile) 4.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            display.ifEmpty { "(no name)" },
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            "${formatAddress(s.value, elf.header.is64)}  size ${s.size}  " +
-                "${ElfNames.symbolType(s.type)} ${ElfNames.symbolBind(s.bind)}  " +
-                section + if (s.isDynamic) "  (dynsym)" else "",
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                display.ifEmpty { "(no name)" },
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${formatAddress(s.value, elf.header.is64)}  size ${s.size}  " +
+                    "${ElfNames.symbolType(s.type)} ${ElfNames.symbolBind(s.bind)}  " +
+                    section + if (s.isDynamic) "  (dynsym)" else "",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (canDecompile) TextButton(onClick = onDecompile) { Text("C") }
     }
 }

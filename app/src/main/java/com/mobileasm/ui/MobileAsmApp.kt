@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -45,6 +46,7 @@ private fun Tab.icon(): ImageVector = when (this) {
     Tab.Sections -> Icons.AutoMirrored.Filled.List
     Tab.Symbols -> Icons.Default.Search
     Tab.Disasm -> Icons.Default.Build
+    Tab.Decompile -> Icons.Default.Create
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,7 +124,7 @@ fun MobileAsmApp(vm: AppViewModel) {
             else -> when (state.tab) {
                 Tab.Info -> InfoScreen(elf, capstoneVersion, vm::disassembleEntry, body)
                 Tab.Sections -> SectionsScreen(elf, vm::disassembleSection, body)
-                Tab.Symbols -> SymbolsScreen(elf, vm::disassembleSymbol, body)
+                Tab.Symbols -> SymbolsScreen(elf, vm::disassembleSymbol, vm::decompileSymbol, body)
                 Tab.Disasm -> DisasmScreen(
                     state = state,
                     elf = elf,
@@ -130,6 +132,13 @@ fun MobileAsmApp(vm: AppViewModel) {
                     onArch = vm::setArch,
                     onSyntax = vm::setSyntax,
                     onLoadMore = vm::loadMore,
+                    onDecompile = vm::decompileDisasmRegion,
+                    modifier = body,
+                )
+                Tab.Decompile -> DecompileScreen(
+                    state = state,
+                    elf = elf,
+                    onGoTo = vm::decompileGoTo,
                     modifier = body,
                 )
             }

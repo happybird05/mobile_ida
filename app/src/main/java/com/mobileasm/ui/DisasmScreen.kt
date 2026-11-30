@@ -66,6 +66,7 @@ fun DisasmScreen(
     onArch: (Arch) -> Unit,
     onSyntax: (Syntax) -> Unit,
     onLoadMore: () -> Unit,
+    onDecompile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val d = state.disasm
@@ -121,6 +122,9 @@ fun DisasmScreen(
                     )
                 }
                 FilterChip(selected = showBytes, onClick = { showBytes = !showBytes }, label = { Text("Bytes") })
+                if (arch == Arch.X86_64 && d.region != null) {
+                    OutlinedButton(onClick = onDecompile) { Text("Decompile") }
+                }
             }
             Row(
                 Modifier.padding(top = 4.dp),

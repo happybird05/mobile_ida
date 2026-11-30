@@ -6,7 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobileasm.decomp.ArityResolver
+import com.mobileasm.decomp.Decompiler
+import com.mobileasm.decomp.FunctionDecoder
 import com.mobileasm.disasm.Arch
+import com.mobileasm.disasm.Demangler
 import com.mobileasm.disasm.Disassembler
 import com.mobileasm.disasm.Instruction
 import com.mobileasm.disasm.Syntax
@@ -34,7 +38,17 @@ enum class Tab(val label: String) {
     Sections("Sections"),
     Symbols("Symbols"),
     Disasm("Disasm"),
+    Decompile("Decompile"),
 }
+
+data class DecompState(
+    val title: String = "",
+    val address: Long = 0,
+    val code: String? = null,
+    val warnings: List<String> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
 
 data class DisasmState(
     val region: CodeRegion? = null,
@@ -60,6 +74,7 @@ data class UiState(
     val arch: Arch? = null,
     val syntax: Syntax = Syntax.DEFAULT,
     val disasm: DisasmState = DisasmState(),
+    val decomp: DecompState = DecompState(),
 )
 
 private const val CHUNK_SIZE = 1_500
@@ -71,11 +86,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var disasmJob: Job? = null
+    private var decompJob: Job? = null
+
+    /** Caches callee argument counts for the currently opened file. */
+    private var arityResolver: ArityResolver? = null
 
     // ---- file loading ----------------------------------------------------
 
     fun openFile(uri: Uri) {
         disasmJob?.cancel()
+        decompJob?.cancel()
+        arityResolver = null
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { loadElf(uri) } }
@@ -243,6 +264,83 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(syntax = syntax) }
         val region = s.disasm.region
         if (region != null && s.arch != null) startDisassembly(region, s.arch)
+    }
+
+    // ---- decompilation ---------------------------------------------------
+
+    fun decompileSymbol(symbol: ElfSymbol) {
+        val elf = _state.value.elf ?: return
+        val region = elf.regionForFunction(symbol)
+        if (region == null) {
+            postMessage("${symbol.name} has no code bytes in this file")
+            return
+        }
+        startDecompile(region, symbol.name)
+    }
+
+    /** Decompile whatever the Disasm tab is showing. */
+    fun decompileDisasmRegion() {
+        val region = _state.value.disasm.region
+        if (region == null) {
+            postMessage("Nothing to decompile yet; open a function in Disasm first")
+            return
+        }
+        startDecompile(region, region.title)
+    }
+
+    /** Decompile the function named [query], or the one starting at a hexadecimal address. */
+    fun decompileGoTo(query: String) {
+        val elf = _state.value.elf ?: return
+        val q = query.trim()
+        if (q.isEmpty()) return
+        elf.findSymbol(q)?.let { decompileSymbol(it); return }
+        val address = try {
+            java.lang.Long.parseUnsignedLong(q.removePrefix("0x").removePrefix("0X"), 16)
+        } catch (_: NumberFormatException) {
+            postMessage("'$q' is neither a symbol nor a hex address")
+            return
+        }
+        val region = elf.functionRegionAt(address, "sub_%x".format(address))
+        if (region == null) {
+            postMessage("0x%x is not backed by file data".format(address))
+            return
+        }
+        startDecompile(region, elf.labels[address] ?: "sub_%x".format(address))
+    }
+
+    private fun startDecompile(region: CodeRegion, rawName: String) {
+        val elf = _state.value.elf ?: return
+        if (elf.header.machine != ElfConst.EM_X86_64 || !elf.header.is64) {
+            postMessage("Decompilation currently supports x86-64 ELF files only")
+            return
+        }
+        decompJob?.cancel()
+        val name = Demangler.demangle(rawName).substringBefore('(').trim().ifEmpty { "sub_%x".format(region.vaddr) }
+        _state.update {
+            it.copy(tab = Tab.Decompile, decomp = DecompState(title = name, address = region.vaddr, loading = true))
+        }
+        decompJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    val instructions = FunctionDecoder.decode(elf, region)
+                    if (instructions.isEmpty()) error("Nothing could be disassembled at this address")
+                    val resolver = arityResolver ?: ArityResolver(elf) { FunctionDecoder.decode(elf, it, 4_000) }
+                        .also { arityResolver = it }
+                    Decompiler.decompile(elf, name, instructions, resolver)
+                }
+            }
+            result
+                .onSuccess { r ->
+                    _state.update {
+                        it.copy(decomp = it.decomp.copy(code = r.code, warnings = r.warnings, loading = false, error = null))
+                    }
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(decomp = it.decomp.copy(code = null, loading = false, error = "Decompilation failed: " + describe(e)))
+                    }
+                }
+        }
     }
 
     // ---- paging ----------------------------------------------------------

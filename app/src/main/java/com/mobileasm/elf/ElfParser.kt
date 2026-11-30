@@ -102,6 +102,7 @@ object ElfParser {
         val segments = parseSegments(r, header, data.size.toLong(), warnings)
         val sections = parseSections(r, header, data.size.toLong(), warnings)
         val symbols = parseSymbols(r, header, sections, data.size.toLong(), warnings)
+        val gotNames = parseImportSlots(r, header, sections)
 
         if (sections.isEmpty() && segments.isEmpty()) {
             warnings += "File has neither section headers nor program headers"
@@ -109,7 +110,7 @@ object ElfParser {
             warnings += "No section headers (stripped); disassembly uses program headers"
         }
 
-        return ElfFile(name, data, header, sections, segments, symbols, warnings)
+        return ElfFile(name, data, header, sections, segments, symbols, warnings, gotNames)
     }
 
     // ---- program headers --------------------------------------------------
@@ -298,6 +299,41 @@ object ElfParser {
 
         // Defined symbols first, by address (unsigned); undefined imports last.
         out.sortWith(compareBy<ElfSymbol>({ !it.isDefined }, { it.value.toULong() }, { it.name }))
+        return out
+    }
+
+    // ---- imports (GOT slots) ---------------------------------------------
+
+    private const val R_X86_64_GLOB_DAT = 6
+    private const val R_X86_64_JUMP_SLOT = 7
+    private const val MAX_RELOCATIONS = 1_000_000
+
+    /**
+     * Map GOT slot address -> imported symbol name, from `.rela.plt` / `.rela.dyn`
+     * (x86-64 only). Lets callers resolve PLT stubs and `call [rip+x]` to names like `puts`.
+     */
+    private fun parseImportSlots(r: Reader, h: ElfHeader, sections: List<ElfSection>): Map<Long, String> {
+        if (h.machine != ElfConst.EM_X86_64 || !h.is64) return emptyMap()
+        val out = HashMap<Long, String>()
+        for (sec in sections) {
+            if (sec.type != ElfConst.SHT_RELA) continue
+            val dynsym = sections.getOrNull(sec.link)?.takeIf { it.type == SHT_DYNSYM } ?: continue
+            val strtab = sections.getOrNull(dynsym.link)?.takeIf { it.type == SHT_STRTAB } ?: continue
+            val count = minOf(sec.backedSize / 24, MAX_RELOCATIONS.toLong())
+            for (i in 0 until count) {
+                val o = sec.offset + i * 24
+                val slot = r.u64(o)
+                val info = r.u64(o + 8)
+                val type = (info and 0xffffffffL).toInt()
+                if (type != R_X86_64_GLOB_DAT && type != R_X86_64_JUMP_SLOT) continue
+                val symIndex = info ushr 32
+                if (symIndex <= 0L) continue
+                val symOff = dynsym.offset + symIndex * 24
+                if (symIndex > Int.MAX_VALUE || symOff + 24 > dynsym.offset + dynsym.backedSize) continue
+                val name = readCString(r, strtab.offset, strtab.backedSize, r.u32(symOff))
+                if (name.isNotEmpty()) out[slot] = name
+            }
+        }
         return out
     }
 
